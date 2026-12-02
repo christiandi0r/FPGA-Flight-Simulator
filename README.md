@@ -15,6 +15,7 @@
   - [What runs in C++?](#what-runs-in-c)
   - [What runs in SystemVerilog?](#what-runs-in-systemverilog)
   - [Custom video core and FPro](#custom-video-core-and-fpro)
+- [Controls](#controls)
 - [Implemented features](#implemented-features)
 - [Flight simulation and terrain collision](#flight-simulation-and-terrain-collision)
   - [Collision model](#collision-model)
@@ -22,10 +23,8 @@
 - [3D rendering pipeline](#3d-rendering-pipeline)
 - [Technical challenges and solutions](#technical-challenges-and-solutions)
   - [Current limitations](#current-limitations)
-- [Requirements and status](#requirements-and-status)
-- [Planned integration](#planned-integration)
 - [Development workflow](#development-workflow)
-- [Demo checklist](#demo-checklist)
+- [Hardware verification](#hardware-verification)
 - [Team](#team)
 
 ## Overview
@@ -34,19 +33,19 @@ This project is an interactive FPGA-based flight display and simulator built aro
 
 Custom SystemVerilog video cores generate the flight scene directly from pixel coordinates and registered control values. The C++ application also projects mountain vertices and cloud positions from simulated 3D world coordinates into VGA screen coordinates. This separates software-based sensor processing, flight-state updates, collision detection, and scene geometry from continuous hardware-based video rendering. The simulator now supports altitude-dependent terrain collisions, a crash screen with automatic restart, near-plane clipping, and depth-based mountain rendering priority.
 
-> **Project status:** The accelerometer-driven VGA flight display, snowcapped mountains, moving clouds, green attitude HUD, and live VGA telemetry have been demonstrated on the Nexys A7. Terrain collision and automatic restart are implemented; close-range rendering and depth priority have been refined through interactive hardware testing. PS/2 keyboard input remains **planned / in progress**. See [Requirements and status](#requirements-and-status).
+> **Project status:** The accelerometer-driven VGA flight display, snowcapped mountains, moving clouds, green attitude HUD, and live VGA telemetry have been demonstrated on the Nexys A7. Terrain collision and automatic restart are implemented. Interactive hardware testing helped refine close-range rendering and depth priority. The class firmware also implements keyboard control over the FPro PS/2 core, including pause, reset, heading and airspeed adjustments, and independent HUD and telemetry toggles.
 
 ## System architecture
 
 <p align="center">
-  <img src="fpga_flight_simulator_architecture.png" alt="FPGA Flight Simulator System Architecture" width="900">
+  <img src="fpga_flight_simulator_architecture_v2.png" alt="The Nexys A7 routes accelerometer, keyboard, and switch input through FPro to MicroBlaze. The firmware sends scene geometry and overlay controls through memory-mapped video slots to the FPGA video pipeline and VGA monitor." width="1100">
 </p>
 
 ### Architecture summary
 
 1. **ADXL362 measures acceleration.** The onboard accelerometer senses changes in the gravity vector as the Nexys A7 board is tilted.
 2. **C++ reads sensor data using SPI.** MicroBlaze receives X, Y, and Z acceleration values through the FPro SPI core.
-3. **C++ calculates pitch and roll.** The firmware applies calibration, converts measurements into attitude angles, and updates simulated flight variables.
+3. **C++ updates the flight state.** The firmware estimates pitch and roll from calibrated accelerometer data, reads the switches through `S3_SW`, and processes keyboard input through `S11_PS2`.
 4. **C++ checks for terrain collisions.** The firmware tests the aircraft's forward path against altitude-dependent mountain cross-sections and restarts the simulation after a detected collision.
 5. **C++ prepares the 3D scene.** The firmware transforms vertices into camera space, clips mountain faces at the near plane, projects them into screen coordinates, and assigns triangle priority by mountain depth.
 6. **C++ writes display parameters to FPro registers.** The hardware stores values such as pitch offset, roll slope, mountain triangle edges/colors, and cloud screen positions.
@@ -61,17 +60,17 @@ MicroBlaze executes the C++ application to:
 1. Configure the SPI interface and verify the ADXL362 device ID (`0xF2`).
 2. Collect and calibrate the three-axis accelerometer measurements.
 3. Estimate the board's pitch and roll relative to its initial level orientation, with filtering to reduce jitter.
-4. Update the **simulated** heading, altitude, airspeed, and vertical speed. These are **not** independent measurements from the accelerometer.
+4. Update the simulated heading, altitude, airspeed, and vertical speed using the flight model.
 5. Calculate the aircraft's movement through a simple 3D world.
 6. Check for terrain collisions using the aircraft's altitude, heading, and a forward lookahead; manage the crash countdown and flight reset.
 7. Transform mountain vertices into camera space, apply near-plane clipping and perspective projection, and project cloud positions onto the VGA display.
 8. Cull back-facing triangles, calculate triangle edge coefficients, and dynamically assign hardware triangle slots according to mountain depth.
 9. Convert attitude estimates and projected scenery into integer/fixed-point display parameters and write them to video cores through FPro memory-mapped I/O.
-10. Read onboard switches to adjust simulated airspeed (SW0–SW3) and reset/hold the simulation (SW15).
+10. Process keyboard and switch input for heading, pause, reset, airspeed source selection, and display visibility.
 11. Format and write live `PITCH`, `ROLL`, `HDG`, `ALT`, `SPD`, and `VS` values to the VGA character-based OSD.
 12. Print flight-state information to the UART terminal for debugging.
 
-The accelerometer supports tilt estimation under steady or slow movement. It is **not** a complete inertial-navigation system or an absolute heading sensor.
+The accelerometer estimates tilt during steady or slow movement.
 
 ### What runs in SystemVerilog?
 
@@ -83,7 +82,7 @@ horizon_y(x) = 240 + pitch_offset + (((x - 320) * roll_slope) >>> 8)
 
 The arithmetic uses signed, fixed-point values: the right shift rescales the roll-related product. The mountain core rasterizes triangular faces using edge equations, including snowcap faces with separate colors. The mountain core evaluates up to 24 registered triangles and resolves overlapping pixels using slot priority. MicroBlaze assigns those slots so that nearer mountains take precedence over farther mountains while each snowcap retains priority over its own mountain body. The cloud core draws three cloud shapes at screen positions provided by MicroBlaze, preserving the existing mountain graphics by drawing clouds only over sky-colored pixels. The HUD overlays the bright-green (`12'h0F0`) pitch ladder, roll scale, downward-pointing roll marker, and fixed aircraft reference. The OSD uses character RAM and a font ROM initialized from `font.mem` to render live white text. Additional pixel-based logic draws four black telemetry panels with cyan borders, divider lines, and degree symbols.
 
-Unlike C++, which executes instructions on MicroBlaze, these video circuits exist independently in FPGA fabric. The pixel stream continues while the processor reads the accelerometer and updates registers.
+The FPGA fabric generates a continuous pixel stream while MicroBlaze reads the accelerometer and updates registers.
 
 ### Custom video core and FPro
 
@@ -98,19 +97,35 @@ The design integrates several custom SystemVerilog video cores into the course F
 | `V4_CLOUD` | Cloud renderer | Renders three moving clouds |
 | `V5_GRAY` | Grayscale filter | Provides grayscale video processing |
 | `V6_BAR` | Color bar generator | Provides test-color patterns |
-| `V7_UNUSED` | Unused slot | Reserved for future expansion |
+| `V7_HUD` | Attitude HUD | Enables or bypasses the green flight symbology |
 
-Each custom renderer receives:
+The HUD uses pitch and roll values from `V1_HORIZON`. Its `V7_HUD` register at `0x2000` controls bypass. The `V2_OSD` register at `0x2003` controls the telemetry panel backgrounds, borders, and degree symbols. The firmware controls the OSD text layer separately so it can display pause and crash messages with the instrument panels hidden.
 
-- Pixel coordinates (`x`, `y`) and an incoming RGB stream (`si_rgb`)
-- FPro-derived register signals (`cs`, `write`, `addr`, `wr_data`)
-- An outgoing RGB stream (`so_rgb`) for subsequent video stages
-
-The slot numbers select **memory-mapped control addresses**, not the order in which pixels are rendered. The actual RGB pipeline is:
+The slot numbers select memory-mapped control addresses. The RGB stages run in the following order.
 
 ```text
 Frame Buffer → Color Bar → Grayscale → Horizon → Mountains → Clouds → HUD → Telemetry Background → OSD → Cyan Borders / Degree Symbols → VGA
 ```
+
+## Controls
+
+Connect a USB Boot HID keyboard to the board's USB Host port (J5). The board's USB host controller presents the keyboard to the FPGA over PS/2. The firmware checks for a keyboard at startup before entering the flight loop. [Digilent Nexys A7 reference manual](https://digilent.com/reference/_media/reference/programmable-logic/nexys-a7/nexys-a7_rm.pdf#page=14)
+
+| Control | Function |
+| --- | --- |
+| Tilt the board forward or backward | Control pitch and simulated climb or descent |
+| Tilt the board left or right | Control bank and turn the aircraft |
+| `A` / `D` | Nudge the simulated heading left or right by 0.5° per key event |
+| `W` / `S` | Increase or decrease airspeed by 10 knots per key event when SW14 is OFF |
+| SW14 OFF | Use the keyboard for airspeed |
+| SW14 ON | Use SW0–SW3 to select airspeed from 60 to 180 knots |
+| `P` | Pause or resume flight |
+| `R` | Reset the flight state |
+| SW15 ON / OFF | Reset and hold flight / release the hold |
+| `F1` | Toggle the green attitude HUD |
+| `F2` | Toggle the VGA telemetry text and instrument panels |
+
+Use the letter keys without holding Shift. The simulator clamps airspeed to 60–180 knots in either speed mode.
 
 ## Implemented features
 
@@ -130,7 +145,9 @@ Frame Buffer → Color Bar → Grayscale → Horizon → Mountains → Clouds �
 - Three moving clouds with world positions projected into VGA screen coordinates
 - Cloud rendering behind the HUD and in front of sky pixels, without covering mountain faces
 - Simulated heading, altitude, airspeed, and vertical speed
-- Switch-controlled airspeed (SW0–SW3) and simulation reset/hold (SW15)
+- Keyboard controls for heading, airspeed, pause/resume, and reset
+- SW14 airspeed source selection, SW0–SW3 airspeed setting, and SW15 reset/hold
+- Independent keyboard toggles for the green HUD and VGA telemetry panels
 - UART flight telemetry for debugging
 - Live VGA telemetry for pitch, roll, heading, altitude, airspeed, and vertical speed
 - Four screen-edge black telemetry panels with cyan borders and white text
@@ -140,15 +157,7 @@ Frame Buffer → Color Bar → Grayscale → Horizon → Mountains → Clouds �
 
 ## Flight simulation and terrain collision
 
-The aircraft moves through a simplified 3D world rather than scrolling a fixed background image. The C++ application integrates heading, altitude, and horizontal position using simulated airspeed, pitch, and roll. A simplified coordinated-turn model updates heading from bank angle, while pitch determines the climb or descent rate. The simulation uses a nominal 20 ms integration step; the actual loop period also includes sensor reads, rendering calculations, register writes, and a 20 ms delay.
-
-| Control | Function |
-| --- | --- |
-| Tilt the Nexys A7 forward/backward | Control pitch and simulated climb/descent |
-| Tilt the board left/right | Control roll and simulated heading changes |
-| SW0–SW3 | Select airspeed from 60 to 180 knots |
-| SW15 ON | Reset and hold the simulation |
-| SW15 OFF | Resume flight |
+The aircraft moves through a simplified 3D world. The C++ application integrates heading, altitude, and horizontal position using simulated airspeed, pitch, and roll. A simplified coordinated-turn model updates heading from bank angle, while pitch determines the climb or descent rate. The simulation uses a nominal 20 ms integration step; the actual loop period also includes sensor reads, rendering calculations, register writes, and a 20 ms delay.
 
 ### Collision model
 
@@ -180,7 +189,7 @@ A collision is triggered when both horizontal offsets from the mountain center f
 | Vertical margin | 80 | 80 | 80 |
 | Lookahead intervals | 10 | 10 | 10 |
 
-Mountain 3 uses a smaller lateral margin to allow closer flybys. The 200 m lookahead was selected through interactive testing after near-plane clipping was implemented; it improves the perceived timing of a crash, rather than representing exact physical contact with terrain.
+Mountain 3 uses a smaller lateral margin to allow closer flybys. Interactive testing after near-plane clipping was implemented led to a 200 m lookahead for crash timing.
 
 ### Crash and automatic restart
 
@@ -225,71 +234,39 @@ Development involved iterative debugging on the Nexys A7 and VGA monitor, includ
 
 ### Current limitations
 
-- Flight dynamics are simplified; this is an educational simulator, not a high-fidelity aerodynamic or navigation model.
-- Terrain collision uses a straight, constant-altitude lookahead with clearance margins rather than exact swept 3D aircraft geometry. A predicted collision can occur before physical contact.
-- Mountain ordering is object-level depth sorting, not per-pixel depth testing (a Z-buffer). Complex overlap cases may still produce artifacts.
+- The educational flight model uses simplified dynamics.
+- Terrain collision uses a straight, constant-altitude lookahead with clearance margins. A predicted collision can occur before physical contact.
+- Object-level depth sorting can produce artifacts when mountains overlap at certain angles.
 - The fixed triangle-slot budget and screen-coordinate clamping can limit rendering accuracy at extreme viewing angles.
-- Sorting, clipping, projection, and triangle setup remain in C++; pixel rasterization runs in FPGA fabric. Offloading the three-mountain sort to HDL was considered but not implemented because the software sort requires only three comparisons per update. No quantitative performance benchmark has been performed.
-
-## Requirements and status
-
-| Course requirement | Current status | How this project addresses it |
-| --- | --- | --- |
-| Meaningful FPro-based task | **Implemented** | Interactive flight simulator with custom graphics, terrain collisions, and automatic restart using FPro cores |
-| At least one SPI, I2C, XADC, or audio I/O core | **Implemented** | SPI communication with ADXL362 |
-| VGA moving sprite **or object** | **Implemented** | Moving artificial horizon, pitch ladder, snowcapped mountains, and clouds |
-| VGA on-screen text | **Implemented** | Live `PITCH`, `ROLL`, `HDG`, `ALT`, `SPD`, and `VS` readouts in four VGA instrument panels |
-| New video-core functionality (extra credit) | **Implemented** | Custom `flight_horizon_core`, `flight_mountain_core`, and `flight_cloud_core` |
-| PS/2 keyboard or PS/2 mouse | **Planned / in progress** | Keyboard controls for simulator interaction |
-
-## Planned integration
-
-### PS/2 input
-
-Add a PS/2 keyboard interface through the FPro system. Proposed controls include resetting the simulation, pausing/resuming, adjusting simulated speed, and showing/hiding display elements. Final key bindings will be documented after implementation.
-
-### Integration and testing
-
-Integrate PS/2 controls into the working simulator and verify that keyboard events do not interfere with accelerometer readings, FPro register writes, VGA text updates, frame timing, mountain/cloud motion, or the existing HUD. Continue regression testing terrain collisions, close flybys, summit clearance, near-plane clipping, and mountain overlap at different airspeeds and headings.
+- The C++ sort needs three depth comparisons per scenery update. Quantitative performance benchmarking remains open.
 
 ## Development workflow
 
-1. Open the team's **Vivado** project and use the board constraints and existing FPro hardware configuration.
-2. Review the custom video cores, video-system integration, and FPro address definitions before modifying the register map.
-3. Synthesize and implement the design; generate the FPGA bitstream.
-4. Export the hardware platform to **Vitis** and build the MicroBlaze C++ application against the matching hardware design.
-5. Program the Nexys A7 and run the application.
-6. Connect a VGA monitor and a UART terminal. Follow the level-calibration prompt before tilting the board.
-7. Verify pitch/roll response, green HUD symbology, snowcapped mountains, moving clouds, VGA instrument panels, and UART telemetry. Test terrain collisions, the automatic restart, and overlapping/close-range mountain rendering. Test PS/2 controls once integrated.
+This repository contains SystemVerilog sources, board constraints, FPro drivers, and the MicroBlaze application. The source snapshot requires the course FPro Vivado configuration, including the `cpu` MicroBlaze MCS and `mmcm_fpro` clocking IP instantiated in `mcs_top_complete.sv`.
 
-**Version note:** Exact Vivado/Vitis project paths, file layout, clock configuration, and programming steps depend on the committed project. Consult the actual Vivado/Vitis sources and constraints; do not assume that generated build files or exported hardware files are included in this repository.
+| Path | Contents |
+| --- | --- |
+| [`Application/`](Application/) | MicroBlaze C++ simulator, keyboard controls, terrain projection, and collision detection |
+| [`Drivers/`](Drivers/) | FPro C++ peripheral drivers and firmware register map |
+| [`HDL/`](HDL/) | FPro integration, SystemVerilog renderers, and ROM initialization files |
+| [`Constraints/`](Constraints/) | Board pin and clock constraints in `Nexys4_DDR_chu.xdc` |
 
-## Demo checklist
+1. Open the course FPro Vivado project, add the sources and constraints, and set `mcs_top_complete` as the top module. Include `font.mem` and `sin_table.txt` for ROM initialization.
+2. Synthesize and implement the hardware, generate the bitstream, and export the hardware platform to Vitis.
+3. Build `Application/main.cpp` with the `Drivers/` sources against the matching MicroBlaze hardware platform. Keep the C++ and SystemVerilog slot maps in sync.
+4. Plug in the VGA display and keyboard, open the UART terminal, and program the board and launch the application. Hold the board level during the startup calibration prompt.
 
-- [x] Build and run the FPGA flight display
-- [x] Identify ADXL362 over SPI
-- [x] Calibrate the initial level orientation
-- [x] Demonstrate pitch/roll changes on VGA
-- [x] Show artificial horizon, pitch ladder, and moving mountain terrain
-- [x] Display three snowcapped mountains
-- [x] Display three moving clouds
-- [x] Verify updated FPro video slot assignments
-- [x] Show simulated flight-state values in the UART terminal
-- [x] Display live flight telemetry on VGA
-- [x] Show black telemetry boxes with cyan borders, divider lines, and degree symbols
-- [x] Show bright-green pitch ladder, roll scale, triangle marker, and center dot
-- [x] Implement terrain collision detection and automatic crash restart
-- [x] Test near-plane clipping and the tuned collision lookahead during close approaches
-- [x] Correct distant snowcap visibility using dynamic mountain depth priority
-- [ ] Complete regression testing for all mountains, summit clearance, close flybys, and speed settings
-- [ ] Demonstrate PS/2 keyboard or mouse input
-- [ ] Record the final video demonstration
-- [ ] Verify and submit all created/modified HDL, C/C++ drivers, and C/C++ application files
+## Hardware verification
+
+- Confirm that the ADXL362 initializes, the keyboard is recognized, and pitch and roll track board tilt.
+- Exercise `A`/`D`, `W`/`S`, both SW14 speed modes, `P`, `R`, and the SW15 reset hold.
+- Check that `F1` toggles only the green HUD and `F2` toggles the telemetry text and panel graphics. Verify that pause and crash messages remain readable with telemetry hidden.
+- Fly toward each mountain and check close flybys, summit clearance, overlapping terrain, and automatic restart. Confirm that the telemetry visibility setting is restored after a crash.
 
 ## Team
 
 | Team member | Primary work area |
 | --- | --- |
 | **Christian Ruelas** | Flight-display HDL, ADXL362 SPI integration, MicroBlaze C++ simulation |
-| **Jonathan Kwon** | VGA telemetry / HUD integration, PS/2 keyboard input integration (in progress) |
+| **Jonathan Kwon** | VGA telemetry / HUD integration, PS/2 keyboard input integration |
 | **Both** | System integration, validation, documentation, and final demo |
