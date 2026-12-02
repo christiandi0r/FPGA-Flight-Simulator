@@ -115,7 +115,7 @@ Connect a USB Boot HID keyboard to the board's USB Host port (J5). The board's U
 | --- | --- |
 | Tilt the board forward or backward | Control pitch and simulated climb or descent |
 | Tilt the board left or right | Control bank and turn the aircraft |
-| `A` / `D` | Nudge the simulated heading left or right by 0.5° per key event |
+| `A` / `D` | Yaw left / right by changing the simulated heading by 0.5° per key event |
 | `W` / `S` | Increase or decrease airspeed by 10 knots per key event when SW14 is OFF |
 | SW14 OFF | Use the keyboard for airspeed |
 | SW14 ON | Use SW0–SW3 to select airspeed from 60 to 180 knots |
