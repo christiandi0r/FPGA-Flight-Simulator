@@ -1,21 +1,22 @@
 #include "chu_init.h"
 #include "gpio_cores.h"
+#include "ps2_core.h"
 #include "spi_core.h"
 #include "vga_core.h"
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 
 // Instantiate SPI, switches, and VGA cores
-SpiCore spi(get_slot_addr(BRIDGE_BASE, S9_SPI));
 GpiCore sw(get_slot_addr(BRIDGE_BASE, S3_SW));
+SpiCore spi(get_slot_addr(BRIDGE_BASE, S9_SPI));
+Ps2Core ps2(get_slot_addr(BRIDGE_BASE, S11_PS2));
 
 GpvCore horizon(get_sprite_addr(BRIDGE_BASE, V1_HORIZON));
+OsdCore osd(get_sprite_addr(BRIDGE_BASE, V2_OSD));
+GpvCore panel_ctrl(get_sprite_addr(BRIDGE_BASE, V2_OSD));
 GpvCore mountain(get_sprite_addr(BRIDGE_BASE, V3_MOUNTAIN));
 GpvCore clouds(get_sprite_addr(BRIDGE_BASE, V4_CLOUD));
-
-// Instantiate on-screen display
-OsdCore osd(get_sprite_addr(BRIDGE_BASE, V2_OSD));
+GpvCore hud(get_sprite_addr(BRIDGE_BASE, V7_HUD));
 
 // ADXL362 registers
 const uint8_t RD_CMD = 0x0B;
@@ -105,6 +106,30 @@ const float M3_X = -100.0f;
 const float M3_Z = 4000.0f;
 const float M3_HEIGHT = 1700.0f;
 const float M3_RADIUS = 550.0f;
+
+// Keyboard special characters
+// const uint8_t TAB = 0x09;   // tab
+// const uint8_t BKSP   = 0x08;   // backspace
+// const uint8_t ENTER  = 0x0d;   // enter (new line)
+// const uint8_t ESC    = 0x1b;   // escape
+// const uint8_t BKSL   = 0x5c;   // back slash
+const uint8_t SFT_L  = 0x12;   // left shift
+// const uint8_t SFT_R  = 0x59;   // right shift
+// const uint8_t CAPS   = 0x80;
+// const uint8_t NUM    = 0x81;
+const uint8_t CTR_L  = 0x82; // left control
+const uint8_t F1     = 0xf0;
+const uint8_t F2     = 0xf1;
+// const uint8_t F3     = 0xf2;
+// const uint8_t F4     = 0xf3;
+// const uint8_t F5     = 0xf4;
+// const uint8_t F6     = 0xf5;
+// const uint8_t F7     = 0xf6;
+// const uint8_t F8     = 0xf7;
+// const uint8_t F9     = 0xf8;
+// const uint8_t F10    = 0xf9;
+// const uint8_t F11    = 0xfa;
+// const uint8_t F12    = 0xfb;
 
 // ------------------------------------------------------------
 // Aircraft state
@@ -252,18 +277,24 @@ bool check_mountain_collision(const AircraftState *aircraft)
     return false;
 }
 
-
 // World vertices
 Vertex3D mountain_vertices[TOTAL_VERTICES];
 
 // ------------------------------------------------------------
 // Cloud world positions
+//
+// X = horizontal position in meters
+// Y = altitude above ground in meters
+// Z = distance into the world in meters
+//
+// These are fixed world locations.
+// Their SCREEN positions change as the aircraft moves.
 // ------------------------------------------------------------
 const Vertex3D CLOUD_POSITIONS[CLOUD_COUNT] =
 {
-    {-2400.0f, 2600.0f, 3400.0f},
-    { -300.0f, 2900.0f, 4600.0f},
-    { 2200.0f, 2650.0f, 3800.0f}
+	{-2400.0f, 2600.0f, 3400.0f},
+	{ -300.0f, 2900.0f, 4600.0f},
+	{ 2200.0f, 2650.0f, 3800.0f}
 };
 
 // ------------------------------------------------------------
@@ -662,6 +693,9 @@ void update_horizon(float pitch, float roll)
 
 // ------------------------------------------------------------
 // Calculate camera transform
+//
+// Called once per scenery update.
+// Shared between mountains and clouds.
 // ------------------------------------------------------------
 void calculate_camera_transform(
     AircraftState *aircraft,
@@ -688,6 +722,8 @@ void calculate_camera_transform(
 
 // ------------------------------------------------------------
 // Project 3D world vertex onto VGA
+//
+// Used by both mountains and clouds.
 // ------------------------------------------------------------
 bool project_vertex(
     Vertex3D vertex,
@@ -907,103 +943,104 @@ void update_mountain(
     // Cache camera-space coordinates for all three mountains.
     for (int i = 0; i < TOTAL_VERTICES; i++)
     {
-        camera_vertices[i] = mountain_camera_vertex(
-            mountain_vertices[i], aircraft, camera);
-        visible[i] = camera_vertices[i].z >= MIN_DEPTH;
-        if (visible[i])
-            projected[i] = project_mountain_camera_vertex(
-                camera_vertices[i], camera);
+    	camera_vertices[i] = mountain_camera_vertex(
+			mountain_vertices[i], aircraft, camera);
+		visible[i] = camera_vertices[i].z >= MIN_DEPTH;
+		if (visible[i])
+			projected[i] = project_mountain_camera_vertex(
+				camera_vertices[i], camera);
     }
 
     // Sort mountains by their center depth in camera space.
-    // Assumes the FPGA gives lower-numbered face slots priority.
-    // Each mountain gets eight consecutive slots: snowcap, then body.
-    int order[MOUNTAIN_COUNT] = {0, 1, 2};
-    for (int i = 0; i < MOUNTAIN_COUNT - 1; i++)
+	// Assumes the FPGA gives lower-numbered face slots priority.
+	// Each mountain gets eight consecutive slots: snowcap, then body.
+	int order[MOUNTAIN_COUNT] = {0, 1, 2};
+	for (int i = 0; i < MOUNTAIN_COUNT - 1; i++)
     {
-        for (int j = i + 1; j < MOUNTAIN_COUNT; j++)
+		for (int j = i + 1; j < MOUNTAIN_COUNT; j++)
         {
-            const float depth_i =
-                camera_vertices[order[i] * VERTICES_PER_MOUNTAIN + 4].z;
-            const float depth_j =
-                camera_vertices[order[j] * VERTICES_PER_MOUNTAIN + 4].z;
-            if (depth_j < depth_i)
-            {
-                const int temp = order[i];
-                order[i] = order[j];
-                order[j] = temp;
-            }
+			const float depth_i =
+				camera_vertices[order[i] * VERTICES_PER_MOUNTAIN + 4].z;
+			const float depth_j =
+				camera_vertices[order[j] * VERTICES_PER_MOUNTAIN + 4].z;
+			if (depth_j < depth_i)
+			{
+				const int temp = order[i];
+				order[i] = order[j];
+				order[j] = temp;
+			}
         }
     }
 
-    int rank[MOUNTAIN_COUNT];
-    for (int i = 0; i < MOUNTAIN_COUNT; i++)
-        rank[order[i]] = i;
+	int rank[MOUNTAIN_COUNT];
+	for (int i = 0; i < MOUNTAIN_COUNT; i++)
+		rank[order[i]] = i;
 
-    // Keep clipping and free-slot reuse within each four-face group.
-    for (int group = 0; group < TOTAL_FACES; group += 4)
-    {
-        const int mountain_index = (group / 4) % MOUNTAIN_COUNT;
-        const bool is_body = group >= TOTAL_FACES / 2;
-        const int slot_base = rank[mountain_index] * 8 + (is_body ? 4 : 0);
-        int free_slots[4];
-        int free_count = 0;
-        ExtraMountainTriangle extra[4];
-        int extra_count = 0;
+	// Keep clipping and free-slot reuse within each four-face group.
+	for (int group = 0; group < TOTAL_FACES; group += 4)
+	{
+		const int mountain_index = (group / 4) % MOUNTAIN_COUNT;
+		const bool is_body = group >= TOTAL_FACES / 2;
+		const int slot_base = rank[mountain_index] * 8 + (is_body ? 4 : 0);
+		int free_slots[4];
+		int free_count = 0;
+		ExtraMountainTriangle extra[4];
+		int extra_count = 0;
 
-        for (int f = group; f < group + 4; f++)
-        {
-            const int slot = slot_base + (f - group);
-            const int i0 = FACE_INDICES[f][0];
-            const int i1 = FACE_INDICES[f][1];
-            const int i2 = FACE_INDICES[f][2];
-            bool written = false;
+		for (int f = group; f < group + 4; f++)
+		{
+			const int slot = slot_base + (f - group);
+			const int i0 = FACE_INDICES[f][0];
+			const int i1 = FACE_INDICES[f][1];
+			const int i2 = FACE_INDICES[f][2];
+			bool written = false;
 
-            if (visible[i0] && visible[i1] && visible[i2])
-            {
-                Vertex2D v[3] = {projected[i0], projected[i1], projected[i2]};
-                if (mountain_front_facing(v))
-                {
-                    write_mountain_face(slot, v, FACE_COLORS[f]);
-                    written = true;
-                }
-            }
-            else if (visible[i0] || visible[i1] || visible[i2])
-            {
-                const Vertex3D in[3] = {
-                    camera_vertices[i0], camera_vertices[i1], camera_vertices[i2]
-                };
-                Vertex3D clipped[4];
-                const int count = clip_mountain_triangle(in, clipped);
-                Vertex2D screen[4];
-                for (int i = 0; i < count; i++)
-                    screen[i] = project_mountain_camera_vertex(clipped[i], camera);
+			if (visible[i0] && visible[i1] && visible[i2])
+			{
+				Vertex2D v[3] = {projected[i0], projected[i1], projected[i2]};
+				if (mountain_front_facing(v))
+				{
+					write_mountain_face(slot, v, FACE_COLORS[f]);
+					written = true;
+				}
+			}
+			else if (visible[i0] || visible[i1] || visible[i2])
+			{
+				const Vertex3D in[3] = {
+					camera_vertices[i0], camera_vertices[i1], camera_vertices[i2]
+				};
+				Vertex3D clipped[4];
+				const int count = clip_mountain_triangle(in, clipped);
+				Vertex2D screen[4];
+				for (int i = 0; i < count; i++)
+					screen[i] = project_mountain_camera_vertex(clipped[i], camera);
 
-                // Triangulate the clipped polygon, keeping its winding.
-                for (int i = 1; i + 1 < count; i++)
-                {
-                    Vertex2D v[3] = {screen[0], screen[i], screen[i + 1]};
-                    if (!mountain_front_facing(v))
-                        continue;
+				// Triangulate the clipped polygon, keeping its winding.
+				for (int i = 1; i + 1 < count; i++)
+				{
+					Vertex2D v[3] = {screen[0], screen[i], screen[i + 1]};
+					if (!mountain_front_facing(v))
+						continue;
 
-                    if (!written)
-                    {
-                        write_mountain_face(slot, v, FACE_COLORS[f]);
-                        written = true;
-                    }
-                    else
-                    {
-                        for (int j = 0; j < 3; j++)
-                            extra[extra_count].v[j] = v[j];
-                        extra[extra_count].color = FACE_COLORS[f];
-                        extra_count++;
-                    }
-                }
-            }
+					if (!written)
+					{
+						write_mountain_face(slot, v, FACE_COLORS[f]);
+						written = true;
+					}
+					else
+					{
+						for (int j = 0; j < 3; j++)
+							extra[extra_count].v[j] = v[j];
+						extra[extra_count].color = FACE_COLORS[f];
+						extra_count++;
+					}
+				}
+			}
 
-            if (!written)
-                free_slots[free_count++] = slot;
-        }
+			if (!written)
+				free_slots[free_count++] = slot;
+		}
+
 
         // No extra FPGA registers or triangle slots are required.
         for (int i = 0; i < free_count; i++)
@@ -1078,28 +1115,6 @@ void update_clouds(
 }
 
 // ------------------------------------------------------------
-// Update all scenery using one camera transform
-// ------------------------------------------------------------
-void update_scenery(AircraftState *aircraft)
-{
-    CameraTransform camera;
-
-    calculate_camera_transform(
-        aircraft,
-        &camera);
-
-    // Update mountains and snowcaps
-    update_mountain(
-        aircraft,
-        &camera);
-
-    // Update cloud positions
-    update_clouds(
-        aircraft,
-        &camera);
-}
-
-// ------------------------------------------------------------
 // OSD text helper
 // ------------------------------------------------------------
 void osd_print(int x, int y, const char *text)
@@ -1115,6 +1130,14 @@ void osd_print(int x, int y, const char *text)
 }
 
 // ------------------------------------------------------------
+// Control telemetry panel visibility
+// ------------------------------------------------------------
+void set_panels(bool visible)
+{
+    panel_ctrl.wr_mem(0x2003, visible ? 1 : 0);
+}
+
+// ------------------------------------------------------------
 // Initialize VGA telemetry
 // 80 columns x 30 rows, 8x16 pixels per character
 // ------------------------------------------------------------
@@ -1125,64 +1148,132 @@ void initialize_osd()
 
     // White glyphs; color 0 is transparent (chroma key)
     osd.set_color(0xFFF, 0x000);
+    set_panels(true);
     osd.bypass(0);
 }
 
 // ------------------------------------------------------------
-// Update live VGA telemetry (fixed-width text prevents ghosts)
+// Print fixed-width unsigned integer to OSD
+// ------------------------------------------------------------
+void osd_print_num(int x, int y, uint32_t value,
+                   int width, char pad = '0')
+{
+    for (int i = width - 1; i >= 0; i--)
+    {
+        char ch;
+
+        if (pad == ' ' && value == 0 && i < width - 1)
+            ch = ' ';
+        else
+            ch = '0' + (value % 10);
+
+        osd.wr_char(x + i, y, ch);
+        value /= 10;
+    }
+}
+
+
+// ------------------------------------------------------------
+// Update live VGA telemetry
 // ------------------------------------------------------------
 void update_osd(const AircraftState *aircraft)
 {
-    char line[24];
     int value;
-    int whole;
-    int tenths;
-    char sign;
 
     // Pitch: nearest tenth of a degree, including sign
-    sign = (aircraft->pitch > 0.0f) ? '-' : '+';
     value = (int)(fabs(aircraft->pitch) * 10.0f + 0.5f);
     if (value > 999) value = 999;
-    whole = value / 10;
-    tenths = value % 10;
-    snprintf(line, sizeof(line), "PITCH %c%02d.%1d", sign, whole, tenths);
-    osd_print(1, 0, line);
+
+    osd_print(1, 0, "PITCH +00.0");
+    osd.wr_char(7, 0, aircraft->pitch > 0.0f ? '-' : '+');
+    osd_print_num(8, 0, value / 10, 2);
+    osd_print_num(11, 0, value % 10, 1);
 
     // Roll
-    sign = (aircraft->roll < 0.0f) ? '-' : '+';
     value = (int)(fabs(aircraft->roll) * 10.0f + 0.5f);
     if (value > 999) value = 999;
-    whole = value / 10;
-    tenths = value % 10;
-    snprintf(line, sizeof(line), "ROLL %c%02d.%1d", sign, whole, tenths);
-    osd_print(68, 0, line);
+
+    osd_print(68, 0, "ROLL +00.0");
+    osd.wr_char(73, 0, aircraft->roll < 0.0f ? '-' : '+');
+    osd_print_num(74, 0, value / 10, 2);
+    osd_print_num(77, 0, value % 10, 1);
 
     // Heading in degrees (000-359)
     value = (int)(aircraft->heading + 0.5f) % 360;
     if (value < 0) value += 360;
-    snprintf(line, sizeof(line), "HDG %03d", value);
-    osd_print(1, 28, line);
+
+    osd_print(1, 28, "HDG ");
+    osd_print_num(5, 28, value, 3);
 
     // Altitude in feet
     value = (int)(aircraft->altitude + 0.5f);
     if (value < 0) value = 0;
     if (value > 99999) value = 99999;
-    snprintf(line, sizeof(line), "ALT %5d FT", value);
-    osd_print(1, 29, line);
+
+    osd_print(1, 29, "ALT ");
+    osd_print_num(5, 29, value, 5, ' ');
+    osd_print(10, 29, " FT");
 
     // Airspeed in knots
     value = (int)(aircraft->airspeed + 0.5f);
     if (value < 0) value = 0;
     if (value > 999) value = 999;
-    snprintf(line, sizeof(line), "SPD %03d KT", value);
-    osd_print(67, 28, line);
+
+    osd_print(67, 28, "SPD ");
+    osd_print_num(71, 28, value, 3);
+    osd_print(74, 28, " KT");
 
     // Vertical speed in feet per minute
-    sign = (aircraft->vertical_speed < 0.0f) ? '-' : '+';
     value = (int)(fabs(aircraft->vertical_speed) + 0.5f);
     if (value > 9999) value = 9999;
-    snprintf(line, sizeof(line), "VS %c%04d FPM", sign, value);
-    osd_print(67, 29, line);
+
+    osd_print(67, 29, "VS ");
+    osd.wr_char(70, 29, aircraft->vertical_speed < 0.0f ? '-' : '+');
+    osd_print_num(71, 29, value, 4);
+    osd_print(75, 29, " FPM");
+}
+
+// ------------------------------------------------------------
+// Show pause screen
+// ------------------------------------------------------------
+void show_pause_screen(const AircraftState *aircraft,
+	bool telemetry_visible)
+{
+	osd.bypass(1);
+	    osd.clr_screen();
+
+	    osd.set_color(0xFFF, 0x000);
+
+	    set_panels(telemetry_visible);
+
+	    // Display frozen telemetry if enabled
+	    if (telemetry_visible)
+	        update_osd(aircraft);
+
+	    // Display centered pause message
+	    osd_print(37, 14, "PAUSED");
+
+	    osd.bypass(0);
+}
+
+// ------------------------------------------------------------
+// Restore telemetry display
+// ------------------------------------------------------------
+void restore_telemetry(const AircraftState *aircraft,
+                       bool telemetry_visible)
+{
+    osd.bypass(1);
+    osd.clr_screen();
+
+    osd.set_color(0xFFF, 0x000);
+
+    set_panels(telemetry_visible);
+
+    if (telemetry_visible)
+    {
+        update_osd(aircraft);
+        osd.bypass(0);
+    }
 }
 
 // ------------------------------------------------------------
@@ -1191,6 +1282,7 @@ void update_osd(const AircraftState *aircraft)
 // ------------------------------------------------------------
 void show_crash_screen()
 {
+	set_panels(false);
     osd.bypass(1);
     osd.clr_screen();
 
@@ -1224,6 +1316,28 @@ void show_crash_screen()
 }
 
 // ------------------------------------------------------------
+// Update all scenery using one camera transform
+// ------------------------------------------------------------
+void update_scenery(AircraftState *aircraft)
+{
+    CameraTransform camera;
+
+    calculate_camera_transform(
+        aircraft,
+        &camera);
+
+    // Update mountains and snowcaps
+    update_mountain(
+        aircraft,
+        &camera);
+
+    // Update cloud positions
+    update_clouds(
+        aircraft,
+        &camera);
+}
+
+// ------------------------------------------------------------
 // Reset aircraft
 // ------------------------------------------------------------
 void reset_flight(AircraftState *aircraft)
@@ -1252,7 +1366,7 @@ void reset_flight(AircraftState *aircraft)
 // ------------------------------------------------------------
 void flight_simulator(
     SpiCore *spi_p,
-    GpiCore *sw_p)
+    GpiCore *sw_p, Ps2Core *ps2_p)
 {
     AircraftState aircraft = {};
 
@@ -1275,9 +1389,24 @@ void flight_simulator(
 
     int print_counter = 0;
 
+    // SW14 speed control switch
+    // OFF - Keyboard ON - SW3-0
+    bool switch_speed_mode;
+
     // SW15 reset switch
     int reset_switch;
     int previous_reset = 0;
+
+    bool hud_visible = true;
+    bool telemetry_visible = true;
+    bool paused = false;
+
+    // Keyboard initialization
+    if (ps2_p->init() != 1) {
+		uart.disp("Error: Keyboard initialization failed\r\n");
+		return;
+	}
+    char ch;
 
     // Build mountain geometry
     initialize_mountains();
@@ -1292,12 +1421,15 @@ void flight_simulator(
     update_horizon(0.0f, 0.0f);
     horizon.bypass(0);
 
+    // Enable HUD
+    hud.bypass(0);
+
     // Initialize mountains, snowcaps, and clouds
     update_scenery(&aircraft);
 
     // Initialize transparent VGA telemetry
-    initialize_osd();
-    update_osd(&aircraft);
+	initialize_osd();
+	update_osd(&aircraft);
 
     uart.disp("Flight simulator active!\n\r");
     uart.disp("Three snowcapped mountains enabled!\n\r");
@@ -1309,23 +1441,110 @@ void flight_simulator(
     uart.disp("SW0-SW3 = Airspeed (60-180 knots)\n\r");
     uart.disp("SW15 ON = Reset and Hold\n\r");
     uart.disp("SW15 OFF = Resume Flight\n\r");
+    uart.disp("F1 = Toggle HUD\r\n");
+    uart.disp("F2 = Toggle OSD telemetry\r\n");
+    uart.disp("SW14 OFF = W/S speed control\r\n");
+    uart.disp("SW14 ON = SW0-SW3 speed control\r\n");
+    uart.disp("A/D = Left/right yaw\r\n");
+    uart.disp("R = Reset flight\r\n");
+    uart.disp("P = Pause/resume\r\n");
 
     while (1)
     {
         // Check SW15 reset switch
-        reset_switch = sw_p->read(15);
+    	reset_switch = sw_p->read(15);
+    	switch_speed_mode = sw_p->read(14);
 
-        // Reset and hold while SW15 is ON
-        if (reset_switch == 1)
+        // Keyboard keybinds
+        while (ps2_p->get_kb_ch(&ch))
         {
-            if (previous_reset == 0)
+            switch ((unsigned char)ch)
             {
+            case F1:
+                hud_visible = !hud_visible;
+                hud.bypass(hud_visible ? 0 : 1);
+                break;
+
+            case F2:
+                telemetry_visible = !telemetry_visible;
+
+                if (paused)
+                        show_pause_screen(&aircraft, telemetry_visible);
+                    else
+                        restore_telemetry(&aircraft, telemetry_visible);
+                break;
+
+            case 'w':
+            	if (!switch_speed_mode)
+            	        aircraft.airspeed += 10.0f;
+                break;
+
+            case 's':
+            	if (!switch_speed_mode)
+            	        aircraft.airspeed -= 10.0f;
+                break;
+
+            case 'a':
+                aircraft.heading -= 0.5f;
+                break;
+
+            case 'd':
+                aircraft.heading += 0.5f;
+                break;
+
+            case 'r':
                 reset_flight(&aircraft);
-                print_counter = 0;
+                if (paused)
+					show_pause_screen(&aircraft, telemetry_visible);
+				else
+					restore_telemetry(&aircraft, telemetry_visible);
+                break;
+
+            case 'p':
+                paused = !paused;
+                if (paused)
+					show_pause_screen(&aircraft, telemetry_visible);
+				else
+					restore_telemetry(&aircraft, telemetry_visible);
+                uart.disp(paused ? "PAUSED\r\n" : "RESUMED\r\n");
+                break;
             }
 
-            previous_reset = 1;
+            aircraft.airspeed =
+                clamp_value(aircraft.airspeed,
+                            MIN_AIRSPEED,
+                            MAX_AIRSPEED);
 
+            if (aircraft.heading >= 360.0f)
+                aircraft.heading -= 360.0f;
+
+            if (aircraft.heading < 0.0f)
+                aircraft.heading += 360.0f;
+        }
+
+        // Reset and hold while SW15 is ON
+                if (reset_switch == 1)
+                {
+                    if (previous_reset == 0)
+                    {
+                        reset_flight(&aircraft);
+                        if (paused)
+							show_pause_screen(&aircraft, telemetry_visible);
+						else
+							restore_telemetry(&aircraft, telemetry_visible);
+
+                        print_counter = 0;
+                    }
+
+                    previous_reset = 1;
+
+                    sleep_ms(20);
+                    continue;
+                }
+
+        // Pause state
+        if (paused)
+        {
             sleep_ms(20);
             continue;
         }
@@ -1377,22 +1596,32 @@ void flight_simulator(
         aircraft.roll =
             apply_deadzone(aircraft.roll);
 
-        // Read airspeed
+        // Read airspeed (default: controlled by keyboard)
+        // If SW14 is ON, airspeed read from SW3-0
+        if (switch_speed_mode)
+        {
+            aircraft.airspeed =
+				read_airspeed(sw_p);
+        }
+
         aircraft.airspeed =
-            read_airspeed(sw_p);
+            clamp_value(aircraft.airspeed,
+                        MIN_AIRSPEED,
+                        MAX_AIRSPEED);
 
         // Update flight dynamics
         update_flight_dynamics(&aircraft);
 
         // Mountain collision: freeze, show the crash screen,
-        // and restore the original flight state after countdown.
-        if (check_mountain_collision(&aircraft))
-        {
-            show_crash_screen();
-            reset_flight(&aircraft);
-            print_counter = 0;
-            continue;
-        }
+	   // and restore the original flight state after countdown.
+	   if (check_mountain_collision(&aircraft))
+	   {
+		   show_crash_screen();
+		   reset_flight(&aircraft);
+		   restore_telemetry(&aircraft, telemetry_visible);
+		   print_counter = 0;
+		   continue;
+	   }
 
         // Update artificial horizon and HUD
         update_horizon(
@@ -1405,7 +1634,9 @@ void flight_simulator(
         // Update VGA OSD and print UART telemetry
         if (print_counter >= 5)
         {
-            update_osd(&aircraft);
+        	if (telemetry_visible)
+        	        update_osd(&aircraft);
+
             uart.disp("Pitch: ");
             uart.disp((double)aircraft.pitch, 2);
 
@@ -1448,7 +1679,7 @@ int main()
         while (1) {}
     }
 
-    flight_simulator(&spi, &sw);
+    flight_simulator(&spi, &sw, &ps2);
 
     return 0;
 }
