@@ -32,7 +32,7 @@
 `define V4_CLOUD      4
 `define V5_GRAY       5
 `define V6_BAR        6
-`define V7_UNUSED     7
+`define V7_HUD        7
 
 // video frame buffer
 `define FRAME_OFFSET 0x00c00000
