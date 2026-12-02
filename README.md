@@ -125,7 +125,7 @@ Connect a USB Boot HID keyboard to the board's USB Host port (J5). The board's U
 | `F1` | Toggle the green attitude HUD |
 | `F2` | Toggle the VGA telemetry text and instrument panels |
 
-Use the letter keys without holding Shift. The simulator clamps airspeed to 60–180 knots in either speed mode.
+Use the letter keys without holding Shift. Keyboard yaw changes heading directly. Tilting the board left or right banks the aircraft, which also changes heading through the flight model. The simulator clamps airspeed to 60–180 knots in either speed mode.
 
 ## Implemented features
 
