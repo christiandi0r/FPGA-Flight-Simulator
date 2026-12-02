@@ -29,12 +29,11 @@ localparam [CD-1:0] BORDER_COLOR = 12'h0FF;
 localparam [CD-1:0] BLACK = 12'h000;
 localparam [CD-1:0] WHITE = 12'hFFF;
 
+// ------------------------------------------------------------
+// Telemetry panel dimensions
+// ------------------------------------------------------------
 
- // ------------------------------------------------------------
- // Telemetry panel dimensions
- // ------------------------------------------------------------
-
- // Top telemetry text adjustment
+// Top telemetry text adjustment
 localparam [10:0] TOP_TEXT_OFFSET = 11'd5;
 
 // Top panels - both 112 x 24 pixels
@@ -61,8 +60,8 @@ logic [CD-1:0] user4_rgb4;
 logic [CD-1:0] cloud_rgb3;
 logic [CD-1:0] hud_rgb;
 logic [CD-1:0] osd_rgb2;
-logic [CD-1:0] panel_rgb;
 logic [CD-1:0] osd_background_rgb;
+logic [CD-1:0] panel_rgb;
 
 // HUD attitude signals
 logic signed [15:0] hud_pitch_offset;
@@ -72,7 +71,6 @@ logic signed [15:0] hud_roll_slope;
 logic [CD:0] line_data_in;
 logic inc, frame_start;
 logic [10:0] x, y;
-
 logic [13:1] frame_start_d_reg;
 logic [13:1] inc_d_reg;
 
@@ -95,6 +93,7 @@ logic [10:0] panel_y;
 logic panel_region;
 logic panel_border;
 logic degree_pixel;
+logic panel_enable;
 
 logic top_left_border;
 logic top_right_border;
@@ -207,6 +206,21 @@ chu_video_controller ctrl_unit
     .slot_reg_addr_array(slot_reg_addr_array),
     .slot_wr_data_array(slot_wr_data_array)
 );
+
+
+// ------------------------------------------------------------
+// Telemetry panel visibility control
+// V2_OSD register address 0x2003
+// ------------------------------------------------------------
+always_ff @(posedge clk_sys or posedge reset_sys)
+begin
+    if (reset_sys)
+        panel_enable <= 1'b1;
+    else if (slot_cs_array[`V2_OSD] &&
+             slot_mem_wr_array[`V2_OSD] &&
+             slot_reg_addr_array[`V2_OSD] == 14'h2003)
+        panel_enable <= slot_wr_data_array[`V2_OSD][0];
+end
 
 // ------------------------------------------------------------
 // Frame buffer
@@ -336,13 +350,18 @@ flight_cloud_core v4_cloud_unit
 // ------------------------------------------------------------
 // Attitude indicator HUD
 // ------------------------------------------------------------
-flight_hud_core hud_unit
+flight_hud_core v7_hud_unit
 (
     .clk(clk_sys),
     .reset(reset_sys),
 
     .x(x),
     .y(y),
+
+    .cs(slot_cs_array[`V7_HUD]),
+    .write(slot_mem_wr_array[`V7_HUD]),
+    .addr(slot_reg_addr_array[`V7_HUD]),
+    .wr_data(slot_wr_data_array[`V7_HUD]),
 
     .pitch_offset(hud_pitch_offset),
     .roll_slope(hud_roll_slope),
@@ -395,7 +414,7 @@ assign panel_region =
 // Draw black background BEFORE the OSD
 // ------------------------------------------------------------
 assign osd_background_rgb =
-    panel_region ? BLACK : hud_rgb;
+    (panel_enable && panel_region) ? BLACK : hud_rgb;
 
 // ============================================================
 // TOP TELEMETRY TEXT ALIGNMENT
@@ -405,6 +424,7 @@ assign osd_background_rgb =
 // ============================================================
 
 assign top_text_region =
+    panel_enable &&
     (osd_y_pipe[10] <= TOP_BOTTOM) &&
     (
         (osd_x_pipe[10] <= PITCH_RIGHT) ||
@@ -430,6 +450,7 @@ assign top_text_clip =
         ((panel_x >= ROLL_LEFT) &&
          (panel_x <= 11'd639))
     );
+
 
 // ------------------------------------------------------------
 // On-screen display - V2_OSD
@@ -592,9 +613,9 @@ assign degree_pixel =
 // 4. OSD / black panels / scenery
 // ------------------------------------------------------------
 assign panel_rgb =
-    panel_border ? BORDER_COLOR :
-    degree_pixel ? WHITE :
-    top_text_clip ? BLACK :
+    (panel_enable && panel_border) ? BORDER_COLOR :
+    (panel_enable && degree_pixel) ? WHITE :
+    (panel_enable && top_text_clip) ? BLACK :
     osd_rgb2;
 
 // ------------------------------------------------------------
