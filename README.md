@@ -38,7 +38,7 @@ Custom SystemVerilog video cores generate the flight scene directly from pixel c
 ## System architecture
 
 <p align="center">
-  <img src="fpga_flight_simulator_architecture_v2.png" alt="The Nexys A7 routes accelerometer, keyboard, and switch input through FPro to MicroBlaze. The firmware sends scene geometry and overlay controls through memory-mapped video slots to the FPGA video pipeline and VGA monitor." width="1100">
+  <img src="fpga_flight_simulator_architecture.png" alt="The Nexys A7 routes accelerometer, keyboard, and switch input through FPro to MicroBlaze. The firmware sends scene geometry and overlay controls through memory-mapped video slots to the FPGA video pipeline and VGA monitor." width="1100">
 </p>
 
 ### Architecture summary
