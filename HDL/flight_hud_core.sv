@@ -3,6 +3,12 @@ module flight_hud_core
     input logic clk, reset,
     input logic [10:0] x, y,
 
+    // FPro video slot interface
+    input logic cs,
+    input logic write,
+    input logic [13:0] addr,
+    input logic [31:0] wr_data,
+
     // Existing artificial horizon controls
     input logic signed [15:0] pitch_offset,
     input logic signed [15:0] roll_slope,
@@ -11,6 +17,10 @@ module flight_hud_core
     input logic [11:0] si_rgb,
     output logic [11:0] so_rgb
 );
+
+// Register addresses
+localparam BYPASS_REG = 14'h2000;
+logic bypass_reg;
 
 // HUD color
 localparam [11:0] HUD_GREEN = 12'h0F0;
@@ -72,6 +82,16 @@ logic roll_pointer;
 logic center_dot;
 
 logic [11:0] hud_rgb;
+// ------------------------------------------------------------
+// Processor-controlled HUD visibility
+// ------------------------------------------------------------
+always_ff @(posedge clk, posedge reset)
+begin
+    if (reset)
+        bypass_reg <= 1'b0;  // Visible after reset
+    else if (cs && write && (addr == BYPASS_REG))
+        bypass_reg <= wr_data[0];
+end
 
 // ------------------------------------------------------------
 // VGA coordinate delay
@@ -480,10 +500,11 @@ begin
     // ========================================================
     hud_rgb = s2_rgb;
 
-    if (pitch_mark ||
+    if (!bypass_reg && (
+        pitch_mark ||
         roll_mark ||
         roll_pointer ||
-        center_dot)
+        center_dot))
     begin
         hud_rgb = HUD_GREEN;
     end
