@@ -64,7 +64,7 @@ MicroBlaze executes the C++ application to:
 5. Calculate the aircraft's movement through a simple 3D world.
 6. Check for terrain collisions using the aircraft's altitude, heading, and a forward lookahead; manage the crash countdown and flight reset.
 7. Transform mountain vertices into camera space, apply near-plane clipping and perspective projection, and project cloud positions onto the VGA display.
-8. Cull back-facing triangles, calculate triangle edge coefficients, and dynamically assign hardware triangle slots according to mountain depth.
+8. Skip triangles facing away from the camera, calculate triangle edge coefficients, and assign hardware triangle slots based on mountain depth.
 9. Convert attitude estimates and projected scenery into integer/fixed-point display parameters and write them to video cores through FPro memory-mapped I/O.
 10. Process keyboard and switch input for heading, pause, reset, airspeed source selection, and display visibility.
 11. Format and write live `PITCH`, `ROLL`, `HDG`, `ALT`, `SPD`, and `VS` values to the VGA character-based OSD.
