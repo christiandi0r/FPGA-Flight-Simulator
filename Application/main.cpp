@@ -1389,10 +1389,6 @@ void flight_simulator(
 
     int print_counter = 0;
 
-    // SW14 speed control switch
-    // OFF - Keyboard ON - SW3-0
-    bool switch_speed_mode;
-
     // SW15 reset switch
     int reset_switch;
     int previous_reset = 0;
@@ -1401,11 +1397,12 @@ void flight_simulator(
     bool telemetry_visible = true;
     bool paused = false;
 
-    // Keyboard initialization
-    if (ps2_p->init() != 1) {
-		uart.disp("Error: Keyboard initialization failed\r\n");
-		return;
-	}
+    // The simulator can start without a keyboard.
+    const bool keyboard_available = (ps2_p->init() == 1);
+    if (!keyboard_available)
+    {
+        uart.disp("Keyboard unavailable. Using SW0-SW3 for airspeed.\r\n");
+    }
     char ch;
 
     // Build mountain geometry
@@ -1441,22 +1438,25 @@ void flight_simulator(
     uart.disp("SW0-SW3 = Airspeed (60-180 knots)\n\r");
     uart.disp("SW15 ON = Reset and Hold\n\r");
     uart.disp("SW15 OFF = Resume Flight\n\r");
-    uart.disp("F1 = Toggle HUD\r\n");
-    uart.disp("F2 = Toggle OSD telemetry\r\n");
-    uart.disp("SW14 OFF = W/S speed control\r\n");
-    uart.disp("SW14 ON = SW0-SW3 speed control\r\n");
-    uart.disp("A/D = Left/right yaw\r\n");
-    uart.disp("R = Reset flight\r\n");
-    uart.disp("P = Pause/resume\r\n");
+    if (keyboard_available)
+    {
+        uart.disp("F1 = Toggle HUD\r\n");
+        uart.disp("F2 = Toggle OSD telemetry\r\n");
+        uart.disp("SW14 OFF = W/S speed control\r\n");
+        uart.disp("SW14 ON = SW0-SW3 speed control\r\n");
+        uart.disp("A/D = Left/right yaw\r\n");
+        uart.disp("R = Reset flight\r\n");
+        uart.disp("P = Pause/resume\r\n");
+    }
 
     while (1)
     {
         // Check SW15 reset switch
     	reset_switch = sw_p->read(15);
-    	switch_speed_mode = sw_p->read(14);
+        const bool switch_speed_mode = !keyboard_available || sw_p->read(14);
 
         // Keyboard keybinds
-        while (ps2_p->get_kb_ch(&ch))
+        while (keyboard_available && ps2_p->get_kb_ch(&ch))
         {
             switch ((unsigned char)ch)
             {
@@ -1596,8 +1596,7 @@ void flight_simulator(
         aircraft.roll =
             apply_deadzone(aircraft.roll);
 
-        // Read airspeed (default: controlled by keyboard)
-        // If SW14 is ON, airspeed read from SW3-0
+        // Use the speed switches when selected or when the keyboard is unavailable.
         if (switch_speed_mode)
         {
             aircraft.airspeed =
